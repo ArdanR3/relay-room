@@ -2,13 +2,16 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  timeout: 45_000,
+  timeout: 60_000,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? "github" : "list",
   use: {
     baseURL: "http://127.0.0.1:3030",
     headless: true,
     channel: process.env.CI ? undefined : process.platform === "win32" ? "msedge" : undefined,
+    launchOptions: process.env.CI
+      ? { args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }
+      : undefined,
     viewport: { width: 1440, height: 900 },
   },
   webServer: {

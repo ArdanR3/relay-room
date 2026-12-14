@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Environment, Lightformer } from "@react-three/drei";
 import * as THREE from "three";
@@ -65,7 +65,9 @@ function ChoreographedStudioRig({
   targetChoreographyRef,
   onHoverModule,
   onSelectModule,
-}: StudioSceneCanvasProps) {
+  shadowMapSize,
+}: StudioSceneCanvasProps & { shadowMapSize: number }) {
+  const propsShadowSize = shadowMapSize;
   const { camera, scene, size } = useThree();
   const smoothedRef = useRef<ScrollChoreographyState>({
     ...targetChoreographyRef.current,
@@ -259,8 +261,8 @@ function ChoreographedStudioRig({
         intensity={2.75}
         color="#FFFDF8"
         castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        shadow-mapSize-width={propsShadowSize}
+        shadow-mapSize-height={propsShadowSize}
         shadow-camera-near={1}
         shadow-camera-far={34}
         shadow-camera-left={-8.5}
@@ -297,7 +299,29 @@ function ChoreographedStudioRig({
   );
 }
 
+function detectSoftwareRenderer(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+    if (!gl) return true;
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = ext
+      ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? "")
+      : String(gl.getParameter(gl.RENDERER) ?? "");
+    return /swiftshader|llvmpipe|software|mesa offscreen/i.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
 export default function StudioSceneCanvas(props: StudioSceneCanvasProps) {
+  const [isSoftwareGl, setIsSoftwareGl] = useState(false);
+
+  useEffect(() => {
+    setIsSoftwareGl(detectSoftwareRenderer());
+  }, []);
+
   return (
     <div
       data-testid="relay-3d-canvas-wrap"
@@ -306,17 +330,20 @@ export default function StudioSceneCanvas(props: StudioSceneCanvasProps) {
       <WebGLErrorBoundary>
         <Canvas
           shadows
-          dpr={[1, 1.75]}
+          dpr={isSoftwareGl ? 1 : [1, 1.75]}
           camera={{ position: [12.5, 9.2, 12.8], fov: 30, near: 0.1, far: 95 }}
           gl={{
-            antialias: true,
+            antialias: !isSoftwareGl,
             alpha: false,
             powerPreference: "high-performance",
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.0,
           }}
         >
-          <ChoreographedStudioRig {...props} />
+          <ChoreographedStudioRig
+            {...props}
+            shadowMapSize={isSoftwareGl ? 512 : 2048}
+          />
         </Canvas>
       </WebGLErrorBoundary>
     </div>

@@ -136,13 +136,20 @@ test.describe("Relay.Room 6-Act 3D Architectural Simulator E2E", () => {
     await expect(page.getByTestId("hud-tokens")).toContainText("8X 429");
     await expect(page.getByTestId("hud-transactions")).toContainText("12 TX");
 
-    // 4. Close dock, reset, and prove Act 4 direct module button fires real API
+    // 4. Reset, close dock, and prove Act 4 direct module button fires real API
     await page.getByTestId("btn-reset-sim").click();
+    await expect(page.getByTestId("hud-transactions")).toContainText("0 TX", { timeout: 10_000 });
     await page.getByTestId("btn-close-dock").click();
+    await expect(page.getByTestId("floating-command-dock")).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
     await page.locator("#act-4").scrollIntoViewIfNeeded();
     await page.waitForTimeout(350);
     await page.getByTestId("card-btn-send-single").click();
-    await expect(page.getByTestId("module-card-gateway")).toContainText("UNIQUE 1");
+    await expect(page.getByTestId("module-card-gateway")).toContainText("UNIQUE 1", {
+      timeout: 10_000,
+    });
 
     expect(pageErrors).toEqual([]);
   });
@@ -186,10 +193,14 @@ test.describe("Relay.Room 6-Act 3D Architectural Simulator E2E", () => {
     await expect(chaosBtn).toHaveAttribute("aria-checked", "false");
 
     await page.getByTestId("btn-replay-dlq").click();
-    await expect(page.getByTestId("sim-feedback-banner")).toContainText("Requeued");
-
-    await page.getByTestId("btn-worker-tick").click();
+    await expect(page.getByTestId("sim-feedback-banner")).toContainText("Requeued", {
+      timeout: 10_000,
+    });
     await expect(page.getByTestId("hud-dlq")).toContainText("0 DLQ", { timeout: 10_000 });
+
+    const tickBtn = page.getByTestId("btn-worker-tick");
+    await expect(tickBtn).toBeEnabled({ timeout: 10_000 });
+    await tickBtn.click();
     await expect(page.getByTestId("hud-outbox")).toContainText("1 SENT", { timeout: 10_000 });
 
     expect(pageErrors).toEqual([]);
