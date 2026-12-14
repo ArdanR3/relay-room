@@ -1,21 +1,28 @@
-# RelayRoom — 3D Backend Architecture & API Queue Simulator
+# Relay.Room: 3D Backend Architecture & API Queue Simulator
 
-**RelayRoom** is an interactive full-stack distributed systems simulator built with **Next.js 15 App Router**, **React Three Fiber / Three.js**, **Drizzle ORM**, and **Neon PostgreSQL**. Inside a monochrome architectural 3D studio (with synchronized Light Studio and Obsidian Studio lighting), four industrial amber hardware stations visualize real stateless-safe backend primitives executing live:
+**Relay.Room** is an interactive 6-act 3D architectural web experience and real distributed systems simulator built with **Next.js 15 App Router**, **React Three Fiber / Three.js**, **Drizzle ORM**, and **Neon PostgreSQL**. A single full-bleed fixed 3D studio diorama (60 sculpted matte-clay and Matte Mustard Amber architectural assemblies) responds live to scroll choreography and executes real stateless-safe backend primitives:
 
-1. **01 API Gateway** — Zod payload validation, mandatory `Idempotency-Key`, and canonical SHA-256 request body hashing.
-2. **02 Atomic Token Bucket Rate Limiter** — PostgreSQL `SELECT ... FOR UPDATE` token refill & decrement returning `X-RateLimit-*` headers and `429 Too Many Requests` (`Retry-After`).
-3. **03 PostgreSQL ACID + Transactional Outbox** — `pg_advisory_xact_lock` race-free idempotency replay (`X-Idempotent-Replayed: true`), `409 Conflict` payload-mismatch guard, and single-transaction commit into `transactions` + `outbox_events`.
-4. **04 HMAC-SHA256 Webhook Worker & Dead-Letter Queue (DLQ)** — `FOR UPDATE SKIP LOCKED` batch claiming, `crypto.timingSafeEqual` signature & timestamp replay verification against `/api/webhook-sink`, Chaos Mode (`503`) fault injection, exponential backoff with jitter, and one-click DLQ replay.
+1. **01 API Gateway Desk**: Zod payload validation, mandatory `Idempotency-Key`, and canonical SHA-256 request body hashing.
+2. **02 Atomic Token Bucket Tower**: PostgreSQL `SELECT ... FOR UPDATE` token refill & decrement returning `X-RateLimit-*` headers and `429 Too Many Requests` (`Retry-After`).
+3. **03 PostgreSQL ACID + Transactional Outbox Vault**: `pg_advisory_xact_lock` race-free idempotency replay (`X-Idempotent-Replayed: true`), `409 Conflict` payload-mismatch guard, and single-transaction commit into `transactions` + `outbox_events`.
+4. **04 HMAC-SHA256 Webhook Worker & Dead-Letter Queue (DLQ)**: `FOR UPDATE SKIP LOCKED` batch claiming, `crypto.timingSafeEqual` signature & timestamp replay verification against `/api/webhook-sink`, Chaos Mode (`503`) fault injection, exponential backoff with jitter, and one-click DLQ replay.
 
----
+## 6-Act Studio Previews
 
-## Studio Previews
+### Act 1: Full-Bleed Architectural Diorama (Light Studio)
+![Relay.Room Act 1 Light Diorama](docs/screenshots/act-1-light-diorama.png)
 
-### Light Studio — Live Burst 20x & Token Bucket `429`
-![RelayRoom Light Studio](docs/screenshots/light-studio.png)
+### Act 2: Zero-Gravity Spatial Disassembly
+![Relay.Room Act 2 Exploded Statement](docs/screenshots/act-2-exploded-statement.png)
 
-### Obsidian Studio — Explode Layers & Chaos DLQ Isolation
-![RelayRoom Obsidian Studio Exploded](docs/screenshots/obsidian-exploded.png)
+### Act 4: System Modules (04) with Live API Controls
+![Relay.Room Act 4 Cobalt Modules](docs/screenshots/act-4-cobalt-modules.png)
+
+### Act 5: Obsidian Climax & 3D Packet Vortex
+![Relay.Room Act 5 Obsidian Vortex](docs/screenshots/act-5-obsidian-vortex.png)
+
+### Act 6: Obsidian Zero-Gravity Finale & Architectural Footer
+![Relay.Room Act 6 Obsidian Footer](docs/screenshots/act-6-obsidian-footer.png)
 
 ---
 

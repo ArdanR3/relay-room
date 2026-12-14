@@ -8,24 +8,28 @@ import type {
   RelayMetricsSnapshot,
   WorkerTickResult,
 } from "@/lib/types";
-import { ExplodeScrollTrack } from "./ExplodeScrollTrack";
-import { ModuleInspectorDrawer } from "./ModuleInspectorDrawer";
-import type {
-  PacketTone,
-  StudioTheme,
-  VisualPacket,
-} from "./scene/sceneLayout";
 import {
-  SimulationControls,
+  FloatingCommandDock,
   type LastActionFeedback,
-} from "./SimulationControls";
+} from "./FloatingCommandDock";
+import { FloatingHeader } from "./FloatingHeader";
+import { SlideOverInspector } from "./SlideOverInspector";
+import { SystemModulesAct } from "./SystemModulesAct";
+import {
+  clamp01,
+  createInitialChoreographyState,
+  MODULE_METADATA,
+  smoothstep01,
+  type PacketTone,
+  type ScrollChoreographyState,
+  type StudioTheme,
+  type VisualPacket,
+} from "./scene/scrollChoreography";
 
 const StudioSceneCanvas = dynamic(() => import("./scene/StudioSceneCanvas"), {
   ssr: false,
   loading: () => (
-    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[var(--bg-canvas)] font-mono-tech text-xs text-[var(--ink-secondary)]">
-      <span>INITIALIZING 3D ARCHITECTURAL ROOM...</span>
-    </div>
+    <div className="fixed inset-0 z-0 bg-[var(--studio-bg)]" />
   ),
 });
 
@@ -38,17 +42,51 @@ export function RelayRoomApp() {
   const [theme, setTheme] = useState<StudioTheme>("light");
   const [metrics, setMetrics] = useState<RelayMetricsSnapshot | null>(null);
   const [health, setHealth] = useState<RelayHealthSnapshot | null>(null);
+  const [activeAct, setActiveAct] = useState<number>(1);
+  const [scrollInObsidian, setScrollInObsidian] = useState<boolean>(false);
+
+  const [dockOpen, setDockOpen] = useState<boolean>(false);
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
   const [selectedModule, setSelectedModule] = useState<ModuleId>("gateway");
-  const [explodeProgress, setExplodeProgress] = useState<number>(0);
-  const [manualExplodeLock, setManualExplodeLock] = useState<boolean>(false);
+
+  const [hoveredInfo, setHoveredInfo] = useState<{
+    id: ModuleId;
+    x: number;
+    y: number;
+  } | null>(null);
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [lastIdempotencyKey, setLastIdempotencyKey] = useState<string | null>(null);
+  const [lastIdempotencyKey, setLastIdempotencyKey] = useState<string | null>(
+    null
+  );
   const [feedback, setFeedback] = useState<LastActionFeedback | null>(null);
   const [packets, setPackets] = useState<VisualPacket[]>([]);
   const [autoWorkerActive, setAutoWorkerActive] = useState<boolean>(false);
 
+  // Mutable choreography ref read directly by Three.js useFrame (0 per-frame React re-renders)
+  const choreographyRef = useRef<ScrollChoreographyState>(
+    createInitialChoreographyState()
+  );
   const packetSeqRef = useRef(1);
-  const stageSectionRef = useRef<HTMLDivElement>(null);
+
+  // DOM refs for 6-act scroll measurement and zero-re-render CSS choreography properties
+  const act1Ref = useRef<HTMLElement>(null);
+  const act2Ref = useRef<HTMLElement>(null);
+  const act3Ref = useRef<HTMLElement>(null);
+  const act4Ref = useRef<HTMLElement>(null);
+  const act5Ref = useRef<HTMLElement>(null);
+  const act6Ref = useRef<HTMLElement>(null);
+
+  const act2TextRef = useRef<HTMLDivElement>(null);
+  const act3MonogramRef = useRef<SVGSVGElement>(null);
+  const act5HeaderRef = useRef<HTMLDivElement>(null);
+  const act5DeliveryRef = useRef<HTMLDivElement>(null);
+  const act5BarFillRef = useRef<HTMLDivElement>(null);
+  const act5StageLabelRef = useRef<HTMLSpanElement>(null);
+
+  const activeActRef = useRef(1);
+  const scrollInObsidianRef = useRef(false);
 
   // Restore saved studio theme
   useEffect(() => {
@@ -59,21 +97,191 @@ export function RelayRoomApp() {
         document.documentElement.setAttribute("data-theme", saved);
       }
     } catch {
-      // Ignore storage access restriction
+      // Ignore storage access restrictions
     }
   }, []);
 
-  const toggleTheme = () => {
-    const next: StudioTheme = theme === "light" ? "obsidian" : "light";
-    setTheme(next);
-    document.documentElement.setAttribute("data-theme", next);
-    try {
-      window.localStorage.setItem("relay-room-theme", next);
-    } catch {
-      // Ignore
-    }
-  };
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: StudioTheme = prev === "light" ? "obsidian" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      try {
+        window.localStorage.setItem("relay-room-theme", next);
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
 
+  // Global keyboard shortcuts: S toggles simulator dock, Escape closes overlays
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      if (e.key === "s" || e.key === "S") {
+        if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+          setDockOpen((prev) => !prev);
+        }
+      } else if (e.key === "Escape") {
+        setDockOpen(false);
+        setInspectorOpen(false);
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Subtle normalized pointer tracking for 3D architectural parallax
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+      choreographyRef.current.pointerX = nx;
+      choreographyRef.current.pointerY = ny;
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    return () => window.removeEventListener("pointermove", onPointerMove);
+  }, []);
+
+  // Scroll choreography engine: measures real DOM act offsets so 1440p, 1280p, and 390px mobile all sync cleanly
+  useEffect(() => {
+    let rafId = 0;
+
+    const computeScrollChoreography = () => {
+      rafId = 0;
+      const y = window.scrollY;
+      const vh = Math.max(1, window.innerHeight);
+      const docHeight = Math.max(1, document.documentElement.scrollHeight - vh);
+
+      const a1Top = act1Ref.current?.offsetTop ?? 0;
+      const a1H = act1Ref.current?.offsetHeight ?? vh;
+      const a2Top = act2Ref.current?.offsetTop ?? vh;
+      const a2H = act2Ref.current?.offsetHeight ?? vh * 1.85;
+      const a3Top = act3Ref.current?.offsetTop ?? vh * 2.85;
+      const a3H = act3Ref.current?.offsetHeight ?? vh * 1.15;
+      const a4Top = act4Ref.current?.offsetTop ?? vh * 4.0;
+      const a4H = act4Ref.current?.offsetHeight ?? vh * 1.45;
+      const a5Top = act5Ref.current?.offsetTop ?? vh * 5.45;
+      const a5H = act5Ref.current?.offsetHeight ?? vh * 2.6;
+      const a6Top = act6Ref.current?.offsetTop ?? vh * 8.05;
+      const a6H = act6Ref.current?.offsetHeight ?? vh;
+
+      const globalProgress = clamp01(y / docHeight);
+
+      // Act 1 -> Act 2 explosion ramps smoothly across the bottom 65% of Act 1 into early Act 2
+      const explosion = clamp01((y - (a1Top + a1H * 0.14)) / (a1H * 0.86));
+
+      // Sticky Act 2 scroll progress (0..1)
+      const act2Span = Math.max(1, a2H - vh);
+      const act2 = clamp01((y - (a2Top - vh * 0.35)) / (act2Span + vh * 0.35));
+
+      // Act 3 scroll progress
+      const act3 = clamp01((y - (a3Top - vh * 0.65)) / Math.max(1, a3H));
+
+      // Act 4 scroll progress
+      const act4 = clamp01((y - (a4Top - vh * 0.5)) / Math.max(1, a4H));
+
+      // Act 5 pinned climax progress (0..1 over sticky track)
+      const act5Span = Math.max(1, a5H - vh);
+      const act5 = clamp01((y - a5Top) / act5Span);
+
+      // Seamless Obsidian background transition completes BEFORE Act 5 vortex starts
+      const obsidianBlend = clamp01((y - (a5Top - vh * 0.68)) / (vh * 0.42));
+
+      // Act 6 obsidian finale progress
+      const act6 = clamp01((y - (a6Top - vh * 0.78)) / Math.max(1, a6H * 0.72));
+
+      // Discrete active act indicator (1..6)
+      const mid = y + vh * 0.42;
+      let nextAct = 1;
+      if (mid >= a6Top) nextAct = 6;
+      else if (mid >= a5Top) nextAct = 5;
+      else if (mid >= a4Top) nextAct = 4;
+      else if (mid >= a3Top) nextAct = 3;
+      else if (mid >= a2Top) nextAct = 2;
+
+      const ch = choreographyRef.current;
+      ch.globalProgress = globalProgress;
+      ch.explosion = explosion;
+      ch.act2 = act2;
+      ch.act3 = act3;
+      ch.act4 = act4;
+      ch.act5 = act5;
+      ch.act6 = act6;
+      ch.obsidianBlend = obsidianBlend;
+      ch.activeAct = nextAct;
+
+      // Direct DOM transforms (0 React re-renders during scroll)
+      if (act2TextRef.current) {
+        const rev = smoothstep01(act2 / 0.55);
+        const fadeOut = 1 - smoothstep01((act2 - 0.84) / 0.16);
+        const op = Math.max(0.08, rev * fadeOut);
+        act2TextRef.current.style.opacity = String(op);
+        act2TextRef.current.style.transform = `translate3d(0, ${(1 - rev) * 34}px, 0)`;
+      }
+
+      if (act3MonogramRef.current) {
+        const shift = (act3 - 0.5) * -28;
+        act3MonogramRef.current.style.transform = `translate3d(0, ${shift.toFixed(1)}px, 0)`;
+      }
+
+      if (act5HeaderRef.current) {
+        const headerFade = 1 - smoothstep01((act5 - 0.68) / 0.16);
+        act5HeaderRef.current.style.opacity = String(headerFade);
+      }
+
+      if (act5DeliveryRef.current) {
+        const lockIn = smoothstep01((act5 - 0.78) / 0.16);
+        act5DeliveryRef.current.style.opacity = String(lockIn);
+        act5DeliveryRef.current.style.transform = `translate3d(0, ${(1 - lockIn) * 20}px, 0) scale(${0.96 + lockIn * 0.04})`;
+      }
+
+      if (act5BarFillRef.current) {
+        act5BarFillRef.current.style.transform = `scaleX(${Math.max(0.02, act5)})`;
+      }
+
+      if (act5StageLabelRef.current) {
+        if (act5 < 0.45) {
+          act5StageLabelRef.current.textContent = "01 / INGRESS VORTEX";
+        } else if (act5 < 0.85) {
+          act5StageLabelRef.current.textContent = "02 / ACID CONDENSE";
+        } else {
+          act5StageLabelRef.current.textContent = "03 / VERIFIED DELIVERY";
+        }
+      }
+
+      // Only trigger React state when discrete act or header dark polarity flips
+      if (nextAct !== activeActRef.current) {
+        activeActRef.current = nextAct;
+        setActiveAct(nextAct);
+      }
+      const nextDark = obsidianBlend > 0.45;
+      if (nextDark !== scrollInObsidianRef.current) {
+        scrollInObsidianRef.current = nextDark;
+        setScrollInObsidian(nextDark);
+      }
+    };
+
+    const onScrollOrResize = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(computeScrollChoreography);
+      }
+    };
+
+    computeScrollChoreography();
+    window.addEventListener("scroll", onScrollOrResize, { passive: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", onScrollOrResize);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, []);
+
+  // Spawn real-time traffic orbs traveling between the 4 Mustard Amber 3D structures
   const spawnPacket = useCallback(
     (
       from: ModuleId,
@@ -94,20 +302,20 @@ export function RelayRoomApp() {
           bounceBack: options?.bounceBack,
         };
         setPackets((prev) => {
-          const fresh = prev.filter((p) => now - p.createdAtMs < p.durationMs + 250);
+          const fresh = prev.filter(
+            (p) => now - p.createdAtMs < p.durationMs + 250
+          );
           return [...fresh.slice(-48), item];
         });
       };
 
-      if (delayMs > 0) {
-        window.setTimeout(create, delayMs);
-      } else {
-        create();
-      }
+      if (delayMs > 0) window.setTimeout(create, delayMs);
+      else create();
     },
     []
   );
 
+  // Poll live backend metrics & health
   const refreshState = useCallback(async () => {
     try {
       const [mRes, hRes] = await Promise.all([
@@ -117,15 +325,14 @@ export function RelayRoomApp() {
       if (mRes.ok) {
         const mData = (await mRes.json()) as RelayMetricsSnapshot;
         setMetrics(mData);
-        const hasPendingWork = mData.queue.pending + mData.queue.retrying > 0;
-        setAutoWorkerActive(hasPendingWork);
+        setAutoWorkerActive(mData.queue.pending + mData.queue.retrying > 0);
       }
       if (hRes.ok) {
         const hData = (await hRes.json()) as RelayHealthSnapshot;
         setHealth(hData);
       }
     } catch {
-      // Retain last known metrics on transient poll failure
+      // Keep last known metrics on transient poll error
     }
   }, []);
 
@@ -133,30 +340,24 @@ export function RelayRoomApp() {
     void refreshState();
     const timer = window.setInterval(() => {
       void refreshState();
-    }, 2500);
+    }, 2600);
     return () => window.clearInterval(timer);
   }, [refreshState]);
-
-  // Passive scroll listener links viewport scroll to smooth 3D Explode Progress when manual lock is off
-  useEffect(() => {
-    const onScroll = () => {
-      if (manualExplodeLock) return;
-      const y = window.scrollY;
-      const ratio = Math.max(0, Math.min(1, y / 520));
-      setExplodeProgress(ratio);
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [manualExplodeLock]);
 
   const animateTickOutcomes = useCallback(
     (tick: WorkerTickResult) => {
       tick.outcomes.forEach((o, idx) => {
         const delay = idx * 80;
         if (o.nextStatus === "DELIVERED") {
-          spawnPacket("outbox", "worker", "healthy", { delayMs: delay, durationMs: 850 });
+          spawnPacket("outbox", "worker", "healthy", {
+            delayMs: delay,
+            durationMs: 850,
+          });
         } else if (o.nextStatus === "DEAD_LETTER") {
-          spawnPacket("outbox", "worker", "error", { delayMs: delay, durationMs: 950 });
+          spawnPacket("outbox", "worker", "error", {
+            delayMs: delay,
+            durationMs: 950,
+          });
         } else {
           spawnPacket("outbox", "worker", "warning", {
             delayMs: delay,
@@ -169,7 +370,7 @@ export function RelayRoomApp() {
     [spawnPacket]
   );
 
-  // Automatically tick due outbox events while queue has active work
+  // Auto-tick worker when queue has pending/retrying jobs
   useEffect(() => {
     if (!autoWorkerActive) return;
     const id = window.setInterval(async () => {
@@ -193,6 +394,7 @@ export function RelayRoomApp() {
     return () => window.clearInterval(id);
   }, [autoWorkerActive, animateTickOutcomes, refreshState]);
 
+  // --- Real Backend Simulation Actions ---
   const handleSendSingle = async () => {
     setBusyAction("single");
     const key = makeKey("idem");
@@ -210,22 +412,26 @@ export function RelayRoomApp() {
           customerId: "cust_studio_01",
           amountCents: 24500,
           currency: "USD",
-          description: "RelayRoom architectural order commit",
+          description: "Relay.Room architectural order commit",
         }),
       });
       const data = await res.json();
 
       if (res.status === 429) {
-        spawnPacket("gateway", "limiter", "warning", { bounceBack: true, durationMs: 850 });
-        setSelectedModule("limiter");
+        spawnPacket("gateway", "limiter", "warning", {
+          bounceBack: true,
+          durationMs: 850,
+        });
         setFeedback({
           tone: "warning",
           headline: "429 Too Many Requests",
           detail: `Retry-After ${res.headers.get("Retry-After") ?? "1"}s · Token Bucket depleted`,
         });
       } else if (res.ok) {
-        spawnPacket("limiter", "outbox", "healthy", { delayMs: 220, durationMs: 750 });
-        setSelectedModule("outbox");
+        spawnPacket("limiter", "outbox", "healthy", {
+          delayMs: 220,
+          durationMs: 750,
+        });
         setFeedback({
           tone: "healthy",
           headline: `201 Committed · ${key.slice(0, 14)}`,
@@ -296,7 +502,6 @@ export function RelayRoomApp() {
         }
       }
 
-      setSelectedModule("outbox");
       setAutoWorkerActive(true);
       setFeedback({
         tone: limited > 0 ? "warning" : "healthy",
@@ -315,7 +520,6 @@ export function RelayRoomApp() {
     setLastIdempotencyKey(conflictKey);
 
     try {
-      // Ensure key exists first if user clicked 409 before sending a request
       if (!lastIdempotencyKey) {
         await fetch("/api/transactions", {
           method: "POST",
@@ -347,20 +551,21 @@ export function RelayRoomApp() {
       });
 
       if (res.status === 409) {
-        spawnPacket("gateway", "outbox", "warning", { bounceBack: true, durationMs: 900 });
-        setSelectedModule("outbox");
+        spawnPacket("gateway", "outbox", "error", {
+          bounceBack: true,
+          durationMs: 900,
+        });
         setFeedback({
-          tone: "warning",
+          tone: "error",
           headline: "409 Conflict Blocked Mutation",
-          detail: `Reused ${conflictKey.slice(0, 14)} with different SHA-256 body hash`,
+          detail: `Reused ${conflictKey.slice(0, 14)} with mismatched SHA-256 hash`,
         });
       } else if (res.status === 429) {
         spawnPacket("gateway", "limiter", "warning", { bounceBack: true });
-        setSelectedModule("limiter");
         setFeedback({
           tone: "warning",
           headline: "429 Rate Limited Before 409 Check",
-          detail: "Wait 1 second for Token Bucket refill or click Reset.",
+          detail: "Wait 1s for bucket refill or click Reset.",
         });
       }
     } finally {
@@ -415,12 +620,11 @@ export function RelayRoomApp() {
         }
       });
 
-      setSelectedModule("limiter");
       setAutoWorkerActive(true);
       setFeedback({
         tone: limited > 0 ? "warning" : "healthy",
-        headline: `Burst 20x Complete: ${accepted} Accepted · ${limited} Rate Limited (429)`,
-        detail: "PostgreSQL SELECT ... FOR UPDATE enforced exact bucket capacity.",
+        headline: `Burst 20x: ${accepted} Accepted · ${limited} Rate Limited (429)`,
+        detail: "PostgreSQL SELECT FOR UPDATE enforced exact bucket capacity.",
       });
     } finally {
       await refreshState();
@@ -438,15 +642,14 @@ export function RelayRoomApp() {
         body: JSON.stringify({ enabled: nextEnabled }),
       });
       if (res.ok) {
-        setSelectedModule("worker");
         setFeedback({
           tone: nextEnabled ? "error" : "healthy",
           headline: nextEnabled
             ? "Chaos Mode Active (Webhook Sink 503)"
             : "Chaos Mode Disabled (Webhook Sink 200 OK)",
           detail: nextEnabled
-            ? "New deliveries will enter exponential backoff and move to DEAD_LETTER after 3 attempts."
-            : "Webhook sink restored; replay DLQ items to complete delivery.",
+            ? "Deliveries enter exponential backoff and move to DEAD_LETTER after 3 attempts."
+            : "Webhook sink restored; replay DLQ items to finish delivery.",
         });
       }
     } finally {
@@ -466,7 +669,6 @@ export function RelayRoomApp() {
       if (res.ok) {
         const data = (await res.json()) as WorkerTickResult;
         animateTickOutcomes(data);
-        setSelectedModule("worker");
         setFeedback({
           tone:
             data.deadLettered > 0
@@ -474,7 +676,7 @@ export function RelayRoomApp() {
               : data.retrying > 0
                 ? "warning"
                 : "healthy",
-          headline: `Worker Tick: ${data.processed} Claimed (SKIP LOCKED)`,
+          headline: `Worker Tick: ${data.processed} Processed`,
           detail: `${data.delivered} delivered · ${data.retrying} retrying · ${data.deadLettered} moved to DLQ`,
         });
       }
@@ -491,13 +693,12 @@ export function RelayRoomApp() {
         method: "POST",
       });
       if (res.ok) {
-        spawnPacket("worker", "outbox", "healthy", { durationMs: 800 });
-        setSelectedModule("worker");
+        spawnPacket("worker", "outbox", "healthy", { durationMs: 750 });
         setAutoWorkerActive(true);
         setFeedback({
           tone: "healthy",
-          headline: `DLQ Event ${eventId.slice(0, 8)} Requeued`,
-          detail: "Status reset to PENDING. Worker will re-sign and deliver.",
+          headline: `DLQ Event Requeued (${eventId.slice(0, 10)})`,
+          detail: "Status reset to PENDING with attempts = 0 for fresh HMAC delivery.",
         });
       }
     } finally {
@@ -521,8 +722,8 @@ export function RelayRoomApp() {
         setPackets([]);
         setFeedback({
           tone: "healthy",
-          headline: "Simulation Reset Complete",
-          detail: "Token Bucket refilled to 12/12 and demo queues cleared.",
+          headline: "Studio State Reset",
+          detail: "Token bucket refilled to 12/12 and queues cleared.",
         });
       }
     } finally {
@@ -531,301 +732,608 @@ export function RelayRoomApp() {
     }
   };
 
-  const handleToggleExplodeButton = () => {
-    const next = explodeProgress < 0.5 ? 1 : 0;
-    setManualExplodeLock(next > 0);
-    setExplodeProgress(next);
-  };
+  const handleJumpToAct = useCallback((actIndex: number) => {
+    const map = [act1Ref, act2Ref, act3Ref, act4Ref, act5Ref, act6Ref];
+    const target = map[actIndex - 1]?.current;
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
 
-  const handleManualSlider = (val: number) => {
-    setManualExplodeLock(val > 0);
-    setExplodeProgress(val);
-  };
+  const handleHoverModule = useCallback(
+    (id: ModuleId | null, clientX?: number, clientY?: number) => {
+      if (!id) {
+        setHoveredInfo(null);
+        return;
+      }
+      setHoveredInfo({
+        id,
+        x: clientX ?? 0,
+        y: clientY ?? 0,
+      });
+    },
+    []
+  );
 
-  const handleFocusScrollStage = (id: ModuleId, targetExplode: number) => {
+  const handleSelectModule = useCallback((id: ModuleId) => {
     setSelectedModule(id);
-    setManualExplodeLock(true);
-    setExplodeProgress(targetExplode);
-    stageSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
+    setInspectorOpen(true);
+  }, []);
 
-  const tokensNow = metrics?.bucket.tokens ?? 12;
-  const capacityNow = metrics?.bucket.capacity ?? 12;
-  const dlqNow = metrics?.queue.deadLetter ?? 0;
-  const queueDepthNow =
-    (metrics?.queue.pending ?? 0) +
-    (metrics?.queue.processing ?? 0) +
-    (metrics?.queue.retrying ?? 0);
+  const handleLaunchFromFooter = useCallback(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    setDockOpen(true);
+  }, []);
+
+  const isDarkTheme = theme === "obsidian";
+  const isDarkSurface = isDarkTheme || scrollInObsidian;
+
+  // Dynamic hover micro-reticle text (ONLY shown while pointer hovers an amber 3D module in Act 1)
+  const hoveredMicroText = hoveredInfo
+    ? (() => {
+        const meta = MODULE_METADATA[hoveredInfo.id];
+        if (hoveredInfo.id === "limiter") {
+          const t = (metrics?.bucket.tokens ?? 12).toFixed(1);
+          const cap = metrics?.bucket.capacity ?? 12;
+          return `${meta.index} · ${meta.shortLabel} · ${t}/${cap} TOKENS · CLICK TO INSPECT`;
+        }
+        if (hoveredInfo.id === "outbox") {
+          const q = (metrics?.queue.pending ?? 0) + (metrics?.queue.retrying ?? 0);
+          return `${meta.index} · ${meta.shortLabel} · ${q} QUEUED · CLICK TO INSPECT`;
+        }
+        if (hoveredInfo.id === "worker") {
+          const dlq = metrics?.queue.deadLetter ?? 0;
+          return `${meta.index} · ${meta.shortLabel} · ${dlq} DLQ · CLICK TO INSPECT`;
+        }
+        return `${meta.index} · ${meta.shortLabel} · ${metrics?.counters.uniqueTransactions ?? 0} TX · CLICK TO INSPECT`;
+      })()
+    : null;
 
   return (
-    <div className="min-h-dvh bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      {/* Fixed Editorial Architectural Navigation */}
-      <header className="sticky top-0 z-40 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3">
-            <a
-              href="#studio-stage"
-              className="flex items-center gap-2 font-semibold tracking-tight text-[var(--ink-primary)]"
-            >
-              <span
-                aria-hidden="true"
-                className="inline-flex h-6 w-6 items-center justify-center border border-[var(--border-strong)] font-mono-tech text-[10px] font-bold"
-              >
-                RR
-              </span>
-              <span className="text-sm font-bold tracking-[-0.02em]">
-                RELAY<span className="text-[var(--accent-cobalt)]">.</span>ROOM
-              </span>
-            </a>
+    <div className="relative min-h-screen w-full">
+      {/* =================================================================== */}
+      {/* FIXED FULL-BLEED 3D ARCHITECTURAL CANVAS (100vw x 100vh, z-index 0) */}
+      {/* =================================================================== */}
+      <StudioSceneCanvas
+        theme={theme}
+        metrics={metrics}
+        packets={packets}
+        hoveredModule={hoveredInfo?.id ?? null}
+        selectedModule={inspectorOpen ? selectedModule : null}
+        targetChoreographyRef={choreographyRef}
+        onHoverModule={handleHoverModule}
+        onSelectModule={handleSelectModule}
+      />
 
-            <span className="hidden border-l border-[var(--border-hairline)] pl-3 font-mono-tech text-[10px] uppercase tracking-widest text-[var(--ink-secondary)] md:inline-block">
-              3D BACKEND ARCHITECTURE SIMULATOR
-            </span>
-          </div>
+      {/* Hover Hairline Reticle + Micro-Label (only appears on hover over 4 amber hero structures) */}
+      {hoveredInfo && hoveredMicroText && activeAct === 1 && !inspectorOpen && (
+        <div
+          aria-hidden="true"
+          data-testid="hero-hover-reticle"
+          className="pointer-events-none fixed z-30 hidden items-center gap-2.5 sm:flex"
+          style={{
+            left: Math.min(hoveredInfo.x + 18, (typeof window !== "undefined" ? window.innerWidth : 1440) - 340),
+            top: Math.max(76, hoveredInfo.y - 22),
+          }}
+        >
+          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-[#D89B00]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#D89B00]" />
+          </span>
+          <span className="h-px w-6 bg-[#D89B00]" />
+          <span
+            className={`rounded-full px-3 py-1 font-mono-micro shadow-sm ${
+              isDarkTheme
+                ? "bg-[#0A0A0C]/90 text-[#F4F4F6]"
+                : "bg-[#FFFFFF]/92 text-[#0A0A0C]"
+            }`}
+          >
+            {hoveredMicroText}
+          </span>
+        </div>
+      )}
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            {/* Manual Explode Layers Toggle & Compact Slider */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleToggleExplodeButton}
-                aria-pressed={explodeProgress >= 0.5}
-                data-testid="btn-explode-layers"
-                className={`min-h-[36px] border px-3 py-1 font-mono-tech text-[11px] font-semibold transition-colors ${
-                  explodeProgress >= 0.5
-                    ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt)] text-white"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
+      {/* ULTRA-MINIMAL FLOATING HEADER (z-40) */}
+      <FloatingHeader
+        theme={theme}
+        isDarkSurface={isDarkSurface}
+        activeAct={activeAct}
+        dockOpen={dockOpen}
+        menuOpen={menuOpen}
+        chaosMode={Boolean(metrics?.chaosMode)}
+        health={health}
+        onToggleTheme={toggleTheme}
+        onToggleDock={() => setDockOpen((prev) => !prev)}
+        onToggleMenu={() => setMenuOpen((prev) => !prev)}
+        onJumpToAct={handleJumpToAct}
+        onOpenInspector={() => setInspectorOpen(true)}
+      />
+
+      {/* =================================================================== */}
+      {/* 6-ACT CONTINUOUS EDITORIAL SCROLL CHOREOGRAPHY (z-10)               */}
+      {/* =================================================================== */}
+      <main className="pointer-events-none relative z-10 w-full">
+        {/* ----------------------------------------------------------------- */}
+        {/* BABAK 1 (100vh) : FULL-BLEED HERO DIORAMA                         */}
+        {/* ----------------------------------------------------------------- */}
+        <section
+          id="act-1"
+          ref={act1Ref}
+          data-testid="act-1-hero"
+          className={`relative flex min-h-[100svh] w-full flex-col justify-between px-5 pb-7 pt-24 sm:px-9 sm:pb-9 sm:pt-28 ${
+            isDarkTheme ? "text-[#F4F4F6]" : "text-[#0A0A0C]"
+          }`}
+        >
+          {/* Top framing micro-labels (breathing room around the 3D room) */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:items-start">
+            <div className="space-y-0.5">
+              <div
+                className={`font-mono-micro ${
+                  isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
                 }`}
               >
-                {explodeProgress >= 0.5 ? "Assemble Room" : "Explode Layers"}
-              </button>
-
-              <label className="hidden items-center gap-1.5 sm:flex">
-                <span className="sr-only">Explode Layers Progress</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(explodeProgress * 100)}
-                  onChange={(e) => handleManualSlider(Number(e.target.value) / 100)}
-                  data-testid="slider-explode-layers"
-                  className="h-1.5 w-20 cursor-pointer accent-[#2563EB]"
-                />
-              </label>
+                BACKEND ARCHITECTURE LAB
+              </div>
+              <div
+                className={`font-mono-micro ${
+                  isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+                }`}
+              >
+                POSTGRESQL · NEON · THREE.JS
+              </div>
             </div>
 
-            {/* Light Studio / Obsidian Studio Theme Toggle */}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-pressed={theme === "obsidian"}
-              data-testid="btn-theme-toggle"
-              className="min-h-[36px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1 font-mono-tech text-[11px] font-semibold text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)]"
-            >
-              {theme === "light" ? "Obsidian Studio" : "Light Studio"}
-            </button>
+            <h1 className="text-left text-xs font-medium tracking-[-0.01em] opacity-80 sm:text-center sm:text-sm">
+              Transaksi ACID &amp; antrean webhook dalam ruang arsitektural.
+            </h1>
 
-            {/* PulseScope Health Indicator */}
-            <a
-              href="/api/health"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hidden min-h-[36px] items-center gap-1.5 border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono-tech text-[10px] text-[var(--ink-secondary)] hover:border-[var(--accent-cobalt)] hover:text-[var(--ink-primary)] lg:inline-flex"
-            >
+            <div className="hidden text-right sm:block">
               <span
-                className="h-2 w-2 rounded-full"
-                style={{
-                  backgroundColor:
-                    health?.status === "ok" ? "#2563EB" : "#F59E0B",
-                }}
-              />
-              <span>
-                HEALTH {health ? `${health.dbLatencyMs}ms` : "..."}
+                className={`font-mono-micro ${
+                  isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+                }`}
+              >
+                HOVER AMBER MODULES TO INSPECT
               </span>
-            </a>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Viewport-First 3D Architectural Stage + Inspector + Controls */}
-      <main id="studio-stage" ref={stageSectionRef}>
-        <div className="mx-auto max-w-7xl px-4 pb-8 pt-4 sm:px-6 lg:px-8">
-          {/* Editorial Top Strip + 4 Live System Counters */}
-          <div className="mb-4 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-            <div>
-              <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-secondary)]">
-                01 / STUDIO ARCHITECTURE · DRAG TO ORBIT · CLICK MODULES TO INSPECT
-              </div>
-              <h1 className="mt-1.5 text-3xl font-bold tracking-[-0.035em] text-[var(--ink-primary)] sm:text-5xl">
-                A space for{" "}
-                <span className="font-editorial-serif font-normal italic text-[var(--accent-cobalt)]">
-                  reliable
-                </span>{" "}
-                queues.
-              </h1>
             </div>
+          </div>
 
-            {/* 4 Crisp Live Telemetry Readouts */}
+          {/* Center stays 100% open and unobstructed so the 3D cutaway studio breathes */}
+          <div className="flex-1" />
+
+          {/* Bottom architectural framing bar */}
+          <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-3">
             <div
-              aria-label="Live system metrics"
-              className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+              className={`font-mono-micro ${
+                isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+              }`}
             >
-              <HudCounter
-                testId="hud-tokens"
-                label="TOKEN BUCKET"
-                value={`${Math.floor(tokensNow)}/${capacityNow}`}
-                sub={`${metrics?.counters.rateLimited429 ?? 0}x 429`}
-                tone={tokensNow < 1 ? "error" : tokensNow <= 4 ? "warning" : "healthy"}
-              />
-              <HudCounter
-                testId="hud-transactions"
-                label="UNIQUE TX"
-                value={String(metrics?.counters.uniqueTransactions ?? 0)}
-                sub={`${metrics?.counters.idempotentReplays ?? 0} replays`}
-                tone="healthy"
-              />
-              <HudCounter
-                testId="hud-outbox"
-                label="OUTBOX QUEUE"
-                value={String(queueDepthNow)}
-                sub={`${metrics?.queue.delivered ?? 0} sent`}
-                tone={queueDepthNow > 0 ? "warning" : "healthy"}
-              />
-              <HudCounter
-                testId="hud-dlq"
-                label="DEAD LETTER"
-                value={String(dlqNow)}
-                sub={metrics?.chaosMode ? "CHAOS 503" : "HMAC OK"}
-                tone={dlqNow > 0 || metrics?.chaosMode ? "error" : "healthy"}
-              />
+              • 01 / 06 STUDIO
+            </div>
+
+            <div className="text-left sm:text-center">
+              <span
+                className={`font-mono-micro ${
+                  isDarkTheme ? "text-[#F4F4F6]" : "text-[#0A0A0C]"
+                }`}
+              >
+                A SPACE FOR RELIABLE QUEUES.
+              </span>
+            </div>
+
+            <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-3 sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setDockOpen((prev) => !prev)}
+                data-testid="btn-hero-simulator"
+                className={`min-h-[44px] rounded-full border px-4 font-mono-micro transition-colors ${
+                  isDarkTheme
+                    ? "border-[#F4F4F6]/20 bg-[#0A0A0C]/65 text-[#F4F4F6] hover:border-[#5B7CFF]"
+                    : "border-[#0A0A0C]/16 bg-[#F4F4F6]/80 text-[#0A0A0C] hover:border-[#2447FF]"
+                }`}
+              >
+                ▶ OPEN SIMULATOR
+              </button>
+              <button
+                type="button"
+                onClick={() => handleJumpToAct(2)}
+                className={`min-h-[44px] px-1 font-mono-micro transition-opacity hover:opacity-100 ${
+                  isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+                }`}
+              >
+                SCROLL TO EXPLORE ↓
+              </button>
             </div>
           </div>
+        </section>
 
-          {/* 3D Canvas Viewport (Left 8 cols) + Module Inspector (Right 4 cols) */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="relative h-[46dvh] min-h-[340px] overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-canvas)] lg:col-span-8 lg:h-[62dvh] lg:min-h-[500px]">
-              <StudioSceneCanvas
-                metrics={metrics}
-                theme={theme}
-                explodeProgress={explodeProgress}
-                selectedModule={selectedModule}
-                packets={packets}
-                onSelectModule={(id) => setSelectedModule(id)}
-              />
+        {/* ----------------------------------------------------------------- */}
+        {/* BABAK 2 (185vh sticky) : ZERO-GRAVITY EXPLOSION & GIANT STATEMENT */}
+        {/* ----------------------------------------------------------------- */}
+        <section
+          id="act-2"
+          ref={act2Ref}
+          data-testid="act-2-explosion"
+          className={`relative h-[185vh] w-full ${
+            isDarkTheme ? "text-[#F4F4F6]" : "text-[#0A0A0C]"
+          }`}
+        >
+          <div className="sticky top-0 flex h-[100svh] w-full flex-col items-center justify-center px-5 text-center sm:px-9">
+            <div
+              ref={act2TextRef}
+              className="max-w-5xl will-change-transform"
+              style={{ opacity: 0.95 }}
+            >
+              <div
+                className={`mb-5 font-mono-micro ${
+                  isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+                }`}
+              >
+                02 / 06 SPATIAL DISASSEMBLY
+              </div>
+              <h2 className="swiss-display-hero">
+                Let&apos;s build
+                <br />
+                something{" "}
+                <span className={isDarkTheme ? "text-[#5B7CFF]" : "text-[#2447FF]"}>
+                  reliable.
+                </span>
+              </h2>
+            </div>
+          </div>
+        </section>
 
-              {/* Compact Bottom-Left Signal Legend inside 3D Stage */}
-              <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-3 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 font-mono-tech text-[10px] font-medium text-[var(--ink-primary)]">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#2563EB]" />
-                  200/201 OK
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
-                  429 / Retry
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[#DC2626]" />
-                  DLQ Failure
-                </span>
+        {/* ----------------------------------------------------------------- */}
+        {/* BABAK 3 (115vh) : ARCHITECTURAL APPROACH & WIREFRAME MONOGRAM     */}
+        {/* ----------------------------------------------------------------- */}
+        <section
+          id="act-3"
+          ref={act3Ref}
+          data-testid="act-3-approach"
+          className={`pointer-events-auto relative flex min-h-[115vh] w-full items-center px-5 pb-24 pt-28 sm:px-9 sm:pb-32 sm:pt-36 ${
+            isDarkTheme ? "text-[#F4F4F6]" : "text-[#0A0A0C]"
+          }`}
+        >
+          <div className="mx-auto w-full max-w-[1380px]">
+            <div
+              className={`font-mono-micro ${
+                isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+              }`}
+            >
+              03 / 06 ARCHITECTURAL THESIS
+            </div>
+
+            <h2 className="swiss-display-section mt-4 max-w-4xl">
+              Beyond the frame.
+              <br />
+              Into durability.
+            </h2>
+
+            {/* Spacious borderless 2-column Swiss layout */}
+            <div className="mt-16 grid items-end gap-12 lg:grid-cols-12 lg:gap-16">
+              {/* Left: Giant architectural hairline SVG monogram R R */}
+              <div className="lg:col-span-6">
+                <svg
+                  ref={act3MonogramRef}
+                  viewBox="0 0 420 260"
+                  fill="none"
+                  aria-label="RelayRoom architectural wireframe monogram R R"
+                  className="h-auto w-full max-w-[440px] will-change-transform"
+                >
+                  {/* Precision architectural construction guides */}
+                  <line
+                    x1="0"
+                    y1="24"
+                    x2="420"
+                    y2="24"
+                    stroke="currentColor"
+                    strokeOpacity="0.16"
+                    strokeWidth="1"
+                  />
+                  <line
+                    x1="0"
+                    y1="132"
+                    x2="420"
+                    y2="132"
+                    stroke="currentColor"
+                    strokeOpacity="0.16"
+                    strokeWidth="1"
+                  />
+                  <line
+                    x1="0"
+                    y1="236"
+                    x2="420"
+                    y2="236"
+                    stroke="currentColor"
+                    strokeOpacity="0.16"
+                    strokeWidth="1"
+                  />
+                  {/* First giant wireframe R */}
+                  <path
+                    d="M28 236V24H134C174 24 196 46 196 78C196 110 174 132 134 132H28"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                  />
+                  <path
+                    d="M124 132L198 236"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                  />
+                  {/* Second giant wireframe R in Electric Cobalt blueprint accent */}
+                  <path
+                    d="M224 236V24H330C370 24 392 46 392 78C392 110 370 132 330 132H224"
+                    stroke={isDarkTheme ? "#5B7CFF" : "#2447FF"}
+                    strokeWidth="1.6"
+                  />
+                  <path
+                    d="M320 132L394 236"
+                    stroke={isDarkTheme ? "#5B7CFF" : "#2447FF"}
+                    strokeWidth="1.6"
+                  />
+                </svg>
+
+                <div
+                  className={`mt-6 font-mono-micro ${
+                    isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+                  }`}
+                >
+                  ATOMIC TRANSACTIONS. ZERO DUPLICATES.
+                </div>
+              </div>
+
+              {/* Right: Editorial technical narrative + vertical-rule index + solid pill CTA */}
+              <div className="space-y-8 lg:col-span-6 lg:pb-4">
+                <p
+                  className={`max-w-xl text-base leading-relaxed sm:text-lg ${
+                    isDarkTheme ? "text-[#D4D4DC]" : "text-[#2B2B33]"
+                  }`}
+                >
+                  Serverless functions cannot trust ephemeral memory under burst
+                  concurrency. Relay.Room coordinates every rate-limit slot via{" "}
+                  <span className="font-mono-tech text-sm">SELECT FOR UPDATE</span>,
+                  serializes duplicate idempotency races through{" "}
+                  <span className="font-mono-tech text-sm">pg_advisory_xact_lock</span>,
+                  and dispatches signed webhooks across parallel workers using{" "}
+                  <span className="font-mono-tech text-sm">FOR UPDATE SKIP LOCKED</span>.
+                </p>
+
+                <div
+                  className={`flex flex-wrap items-center gap-x-4 gap-y-2 font-mono-micro ${
+                    isDarkTheme ? "text-[#A1A1AA]" : "text-[#565662]"
+                  }`}
+                >
+                  <span>IDEMPOTENCY</span>
+                  <span aria-hidden="true" className="opacity-40">|</span>
+                  <span>TOKEN BUCKET</span>
+                  <span aria-hidden="true" className="opacity-40">|</span>
+                  <span>OUTBOX</span>
+                  <span aria-hidden="true" className="opacity-40">|</span>
+                  <span>HMAC DLQ</span>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorOpen(true)}
+                    data-testid="btn-inspect-architecture"
+                    className={`min-h-[48px] rounded-full px-7 font-mono-micro transition-colors ${
+                      isDarkTheme
+                        ? "bg-[#F4F4F6] text-[#0A0A0C] hover:bg-[#5B7CFF] hover:text-white"
+                        : "bg-[#0A0A0C] text-[#F4F4F6] hover:bg-[#2447FF]"
+                    }`}
+                  >
+                    INSPECT LIVE ARCHITECTURE →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ----------------------------------------------------------------- */}
+        {/* BABAK 4 (145vh) : SYSTEM MODULES (04) COBALT WIPE CARDS           */}
+        {/* ----------------------------------------------------------------- */}
+        <section
+          id="act-4"
+          ref={act4Ref}
+          data-testid="act-4-modules"
+          className={`pointer-events-auto relative min-h-[145vh] w-full ${
+            isDarkTheme ? "text-[#F4F4F6]" : "text-[#0A0A0C]"
+          }`}
+        >
+          <SystemModulesAct
+            metrics={metrics}
+            busyAction={busyAction}
+            lastIdempotencyKey={lastIdempotencyKey}
+            isDarkTheme={isDarkTheme}
+            onTestIdempotencyReplay={handleTestIdempotencyReplay}
+            onTestConflict409={handleTestConflict409}
+            onBurst20x={handleBurst20x}
+            onSendSingle={handleSendSingle}
+            onInspectModule={handleSelectModule}
+            onToggleChaos={handleToggleChaos}
+            onTriggerWorkerTick={handleTriggerWorkerTick}
+            onReplayFirstDlq={handleReplayFirstDlq}
+          />
+        </section>
+
+        {/* ----------------------------------------------------------------- */}
+        {/* BABAK 5 (260vh pinned) : OBSIDIAN CLIMAX & 3D PACKET VORTEX       */}
+        {/* ----------------------------------------------------------------- */}
+        <section
+          id="act-5"
+          ref={act5Ref}
+          data-testid="act-5-vortex"
+          className="relative h-[260vh] w-full text-[#F4F4F6]"
+        >
+          <div className="sticky top-0 flex h-[100svh] w-full flex-col justify-between px-5 pb-8 pt-24 sm:px-9 sm:pb-10 sm:pt-28">
+            {/* Pinned Header (fades cleanly before final delivery. lock-in so titles never compete) */}
+            <div
+              ref={act5HeaderRef}
+              className="flex flex-wrap items-start justify-between gap-4 will-change-transform"
+            >
+              <h2 className="swiss-display text-3xl text-[#F4F4F6] sm:text-5xl">
+                From request
+                <br />
+                to delivery.
+              </h2>
+
+              <div className="text-right">
+                <div className="font-mono-micro text-[#5B7CFF]">
+                  05 / ACID &amp; OUTBOX
+                </div>
+                <div className="mt-1 font-mono-micro text-[#A1A1AA]">
+                  SCROLL TO TRANSFORM
+                </div>
               </div>
             </div>
 
-            <div className="lg:col-span-4">
-              <ModuleInspectorDrawer
-                selectedModule={selectedModule}
-                metrics={metrics}
-                busyAction={busyAction}
-                onSelectModule={(id) => setSelectedModule(id)}
-                onReplayDlqId={handleReplayDlqId}
-              />
+            {/* Upper-band lock-in wordmark cleanly suspended on pure #0A0A0C ABOVE the lowered miniature room */}
+            <div className="pointer-events-none absolute inset-x-0 top-20 flex justify-center px-5 sm:top-24">
+              <div
+                ref={act5DeliveryRef}
+                data-testid="act-5-delivery-lock"
+                className="swiss-display-hero select-none text-center text-[#F4F4F6] will-change-transform"
+                style={{ opacity: 0 }}
+              >
+                delivery.
+              </div>
+            </div>
+
+            <div className="flex-1" />
+
+            {/* Ultra-thin horizontal scroll progress rule */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between font-mono-micro text-[#A1A1AA]">
+                <span>01 / INGRESS</span>
+                <span ref={act5StageLabelRef} className="text-[#F4F4F6]">
+                  01 / INGRESS VORTEX
+                </span>
+                <span>02 / DELIVERY</span>
+              </div>
+              <div className="h-[1px] w-full overflow-hidden bg-[#F4F4F6]/18">
+                <div
+                  ref={act5BarFillRef}
+                  className="h-full w-full origin-left bg-[#5B7CFF] will-change-transform"
+                  style={{ transform: "scaleX(0.02)" }}
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ----------------------------------------------------------------- */}
+        {/* BABAK 6 (100vh) : OBSIDIAN ZERO-GRAVITY FINALE & FOOTER           */}
+        {/* ----------------------------------------------------------------- */}
+        <section
+          id="act-6"
+          ref={act6Ref}
+          data-testid="act-6-finale"
+          className="pointer-events-auto relative flex min-h-[100svh] w-full flex-col justify-between px-5 pb-8 pt-28 text-[#F4F4F6] sm:px-9 sm:pb-10"
+        >
+          <div className="my-auto flex flex-col items-center text-center">
+            <div className="mb-5 font-mono-micro text-[#A1A1AA]">
+              06 / 06 STRESS TEST READY
+            </div>
+            <h2 className="swiss-display-hero">
+              <span className="text-[#5B7CFF]">Let&apos;s</span> stress
+              <br />
+              the system.
+            </h2>
+
+            <p className="mt-7 max-w-md text-sm leading-relaxed text-[#A1A1AA] sm:text-base">
+              Run real concurrent bursts, break the webhook sink with 503 chaos,
+              and inspect every atomic PostgreSQL lock live.
+            </p>
+
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleLaunchFromFooter}
+                data-testid="btn-footer-launch"
+                className="min-h-[48px] rounded-full bg-[#F4F4F6] px-7 font-mono-micro text-[#0A0A0C] transition-colors hover:bg-[#5B7CFF] hover:text-white"
+              >
+                LAUNCH LIVE SIMULATOR →
+              </button>
+              <a
+                href="/api/health"
+                target="_blank"
+                rel="noreferrer"
+                className="flex min-h-[48px] items-center rounded-full border border-[#F4F4F6]/22 px-6 font-mono-micro text-[#F4F4F6] transition-colors hover:border-[#F4F4F6]/60"
+              >
+                /API/HEALTH
+              </a>
             </div>
           </div>
 
-          {/* Interactive Simulation Controls right below the 3D Stage */}
-          <div className="mt-4">
-            <SimulationControls
-              metrics={metrics}
-              busyAction={busyAction}
-              lastIdempotencyKey={lastIdempotencyKey}
-              feedback={feedback}
-              onSendSingle={handleSendSingle}
-              onTestIdempotencyReplay={handleTestIdempotencyReplay}
-              onTestConflict409={handleTestConflict409}
-              onBurst20x={handleBurst20x}
-              onToggleChaos={handleToggleChaos}
-              onTriggerWorkerTick={handleTriggerWorkerTick}
-              onReplayFirstDlq={handleReplayFirstDlq}
-              onReset={handleReset}
-            />
-          </div>
-        </div>
+          {/* Minimalist 3-column architectural footer (no heavy lines) */}
+          <footer className="mx-auto mt-16 grid w-full max-w-[1380px] gap-6 pt-6 sm:grid-cols-3">
+            <div>
+              <div className="font-mono-micro text-[#A1A1AA]">
+                HEALTH ENDPOINT
+              </div>
+              <a
+                href="/api/health"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 inline-block font-mono-tech text-xs text-[#F4F4F6] transition-colors hover:text-[#5B7CFF]"
+              >
+                /api/health ·{" "}
+                {health
+                  ? `${health.status.toUpperCase()} (${health.dbLatencyMs}ms)`
+                  : "READY"}
+              </a>
+            </div>
 
-        {/* Scroll-Driven 4-Layer Architectural Breakdown */}
-        <ExplodeScrollTrack
-          selectedModule={selectedModule}
-          explodeProgress={explodeProgress}
-          metrics={metrics}
-          onFocusStage={handleFocusScrollStage}
-        />
+            <div>
+              <div className="font-mono-micro text-[#A1A1AA]">REPOSITORY</div>
+              <a
+                href="https://github.com/ArdanR3/relay-room"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 inline-block font-mono-tech text-xs text-[#F4F4F6] transition-colors hover:text-[#5B7CFF]"
+              >
+                GitHub ↗ (ArdanR3/relay-room)
+              </a>
+            </div>
+
+            <div className="sm:text-right">
+              <div className="font-mono-micro text-[#A1A1AA]">ARCHITECTURE</div>
+              <div className="mt-2 font-mono-tech text-xs text-[#F4F4F6]">
+                Next.js 15 · Three.js · Neon PostgreSQL
+              </div>
+            </div>
+          </footer>
+        </section>
       </main>
 
-      {/* Editorial Footer */}
-      <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-6 font-mono-tech text-xs text-[var(--ink-secondary)] sm:px-6 lg:px-8">
-          <div>
-            RELAY.ROOM · Next.js App Router · React Three Fiber · Drizzle ORM · Neon PostgreSQL
-          </div>
-          <div className="flex items-center gap-4">
-            <a href="/api/health" className="underline underline-offset-4 hover:text-[var(--ink-primary)]">
-              /api/health
-            </a>
-            <a href="/api/metrics" className="underline underline-offset-4 hover:text-[var(--ink-primary)]">
-              /api/metrics
-            </a>
-            <a href="#studio-stage" className="hover:text-[var(--ink-primary)]">
-              BACK TO TOP ↑
-            </a>
-          </div>
-        </div>
-      </footer>
-    </div>
-  );
-}
+      {/* FLOATING LIVE COMMAND DOCK (opens on SIMULATE ● or key S) */}
+      <FloatingCommandDock
+        open={dockOpen}
+        isDarkSurface={isDarkSurface}
+        metrics={metrics}
+        busyAction={busyAction}
+        feedback={feedback}
+        onClose={() => setDockOpen(false)}
+        onSendSingle={handleSendSingle}
+        onTestIdempotencyReplay={handleTestIdempotencyReplay}
+        onTestConflict409={handleTestConflict409}
+        onBurst20x={handleBurst20x}
+        onToggleChaos={handleToggleChaos}
+        onTriggerWorkerTick={handleTriggerWorkerTick}
+        onReplayFirstDlq={handleReplayFirstDlq}
+        onReset={handleReset}
+      />
 
-function HudCounter({
-  testId,
-  label,
-  value,
-  sub,
-  tone,
-}: {
-  testId: string;
-  label: string;
-  value: string;
-  sub: string;
-  tone: "healthy" | "warning" | "error";
-}) {
-  const accent =
-    tone === "error"
-      ? "border-[var(--accent-crimson)]"
-      : tone === "warning"
-        ? "border-[var(--accent-amber)]"
-        : "border-[var(--border-hairline)]";
-
-  return (
-    <div
-      data-testid={testId}
-      className={`min-w-[112px] border bg-[var(--bg-surface)] px-3 py-2 ${accent}`}
-    >
-      <div className="font-mono-tech text-[10px] font-medium uppercase tracking-wider text-[var(--ink-secondary)]">
-        {label}
-      </div>
-      <div className="mt-0.5 font-mono-tech text-lg font-bold leading-tight text-[var(--ink-primary)]">
-        {value}
-      </div>
-      <div className="font-mono-tech text-[10px] text-[var(--ink-secondary)]">
-        {sub}
-      </div>
+      {/* SLIDE-OVER ARCHITECTURE INSPECTOR DRAWER */}
+      <SlideOverInspector
+        open={inspectorOpen}
+        selectedModule={selectedModule}
+        metrics={metrics}
+        busyAction={busyAction}
+        onSelectModule={setSelectedModule}
+        onReplayDlqId={handleReplayDlqId}
+        onClose={() => setInspectorOpen(false)}
+      />
     </div>
   );
 }

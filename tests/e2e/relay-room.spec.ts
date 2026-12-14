@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("RelayRoom 3D Backend Simulator E2E", () => {
+test.describe("Relay.Room 6-Act 3D Architectural Simulator E2E", () => {
   test.beforeEach(async ({ request }) => {
     const res = await request.post("/api/simulation/reset");
     expect(res.ok()).toBe(true);
   });
 
-  test("renders 3D studio without console/page errors, switches Light/Obsidian themes, and toggles Explode Layers", async ({
+  test("renders full-bleed 3D studio, choreographs all 6 scroll acts, toggles theme/inspector/menu, and keeps mobile 390px overflow-free", async ({
     page,
     request,
   }) => {
@@ -26,41 +26,67 @@ test.describe("RelayRoom 3D Backend Simulator E2E", () => {
 
     await page.goto("/", { waitUntil: "networkidle" });
 
-    // Confirm 3D canvas container mounts (WebGL canvas or graceful fallback without errors)
+    // Confirm fixed full-bleed 3D canvas mounts cleanly
     const canvasOrFallback = page.locator(
       '[data-testid="relay-3d-canvas-wrap"] canvas, [data-testid="scene-fallback-schematic"]'
     );
     await expect(canvasOrFallback.first()).toBeVisible({ timeout: 15_000 });
 
-    // Confirm all 4 floating 3D module tags render visibly on desktop
-    for (const modId of ["gateway", "limiter", "outbox", "worker"]) {
-      await expect(page.getByTestId(`module-tag-${modId}`)).toBeVisible({ timeout: 10_000 });
-    }
+    // Anti-slop Hero check: zero permanent floating hover reticle when idle
+    await expect(page.getByTestId("hero-hover-reticle")).toHaveCount(0);
 
-    // Toggle Light Studio -> Obsidian Studio and verify persistence
+    // Light <-> Obsidian theme persistence
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await page.getByTestId("btn-theme-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "obsidian");
-
     await page.reload({ waitUntil: "networkidle" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "obsidian");
-
-    // Toggle back to Light Studio
     await page.getByTestId("btn-theme-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
-    // Toggle Explode Layers button & verify slider updates to 100% then back to 0%
-    const explodeBtn = page.getByTestId("btn-explode-layers");
-    await explodeBtn.click();
-    await expect(explodeBtn).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByTestId("slider-explode-layers")).toHaveValue("100");
+    // Menu overlay open + Escape close
+    await page.getByTestId("btn-open-menu").click();
+    await expect(page.getByTestId("navigation-overlay")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("navigation-overlay")).toHaveCount(0);
 
-    await explodeBtn.click();
-    await expect(explodeBtn).toHaveAttribute("aria-pressed", "false");
-    await expect(page.getByTestId("slider-explode-layers")).toHaveValue("0");
+    // Scroll through Act 2 -> Act 3 -> Act 4 -> Act 5 -> Act 6
+    await page.locator("#act-2").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await expect(page.getByTestId("act-2-explosion")).toContainText("something reliable.");
+
+    await page.locator("#act-3").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await expect(page.getByTestId("act-3-approach")).toContainText("Into durability.");
+
+    // Open Slide-Over Architecture Inspector from Act 3 CTA, inspect tabs, close via Escape
+    await page.getByTestId("btn-inspect-architecture").click();
+    const inspector = page.getByTestId("module-inspector");
+    await expect(inspector).toHaveAttribute("aria-hidden", "false");
+    await page.getByTestId("inspector-tab-outbox").click();
+    await expect(inspector).toContainText("pg_advisory_xact_lock");
+    await page.keyboard.press("Escape");
+    await expect(inspector).toHaveAttribute("aria-hidden", "true");
+
+    // Act 4 System Modules (04) Cobalt Wipe Cards
+    await page.locator("#act-4").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(450);
+    for (const id of ["gateway", "limiter", "outbox", "worker"]) {
+      await expect(page.getByTestId(`module-card-${id}`)).toBeVisible();
+    }
+
+    // Act 5 Obsidian Climax + Act 6 Obsidian Finale
+    await page.locator("#act-5").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId("act-5-vortex")).toContainText("From request");
+
+    await page.locator("#act-6").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId("act-6-finale")).toContainText("the system.");
 
     // Verify zero horizontal overflow on mobile 390x844
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(250);
     const hasOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth
@@ -71,7 +97,7 @@ test.describe("RelayRoom 3D Backend Simulator E2E", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("executes Idempotency Replay, 409 Conflict, and 20x Parallel Burst updating real backend metrics", async ({
+  test("executes Idempotency Replay, 409 Conflict, and 20x Parallel Burst through Floating Command Dock & Act 4 cards", async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -79,25 +105,44 @@ test.describe("RelayRoom 3D Backend Simulator E2E", () => {
 
     await page.goto("/", { waitUntil: "networkidle" });
 
-    // 1. Test Idempotency Replay (5x parallel same key -> exactly 1 unique tx)
+    // Open Floating Command Dock via SIMULATE header pill
+    await page.getByTestId("btn-open-simulator").click();
+    await expect(page.getByTestId("floating-command-dock")).toHaveAttribute(
+      "aria-hidden",
+      "false"
+    );
+
+    // 1. Test Idempotency Replay (5x parallel same key -> exactly 1 unique tx + 4 replays)
     await page.getByTestId("btn-idempotency-replay").click();
-    await expect(page.getByTestId("sim-feedback-banner")).toContainText("Idempotency Verified");
-    await expect(page.getByTestId("hud-transactions")).toContainText("1");
-    await expect(page.getByTestId("hud-transactions")).toContainText("4 replays");
+    await expect(page.getByTestId("sim-feedback-banner")).toContainText(
+      "Idempotency Verified"
+    );
+    await expect(page.getByTestId("hud-transactions")).toContainText("1 TX");
+    await expect(page.getByTestId("hud-transactions")).toContainText("4 REPLAYS");
 
     // 2. Test 409 Payload Mismatch Conflict on same Idempotency-Key
     await page.getByTestId("btn-conflict-409").click();
     await expect(page.getByTestId("sim-feedback-banner")).toContainText("409 Conflict");
-    await expect(page.getByTestId("hud-transactions")).toContainText("1");
+    await expect(page.getByTestId("hud-transactions")).toContainText("1 TX");
 
     // 3. Reset & fire Burst 20x Parallel -> triggers real 429 rate limiting
     await page.getByTestId("btn-reset-sim").click();
-    await expect(page.getByTestId("hud-transactions")).toContainText("0");
+    await expect(page.getByTestId("hud-transactions")).toContainText("0 TX");
 
     await page.getByTestId("btn-burst-20x").click();
-    await expect(page.getByTestId("sim-feedback-banner")).toContainText("Rate Limited (429)");
-    await expect(page.getByTestId("hud-tokens")).toContainText("8x 429");
-    await expect(page.getByTestId("hud-transactions")).toContainText("12");
+    await expect(page.getByTestId("sim-feedback-banner")).toContainText(
+      "Rate Limited (429)"
+    );
+    await expect(page.getByTestId("hud-tokens")).toContainText("8X 429");
+    await expect(page.getByTestId("hud-transactions")).toContainText("12 TX");
+
+    // 4. Close dock, reset, and prove Act 4 direct module button fires real API
+    await page.getByTestId("btn-reset-sim").click();
+    await page.getByTestId("btn-close-dock").click();
+    await page.locator("#act-4").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(350);
+    await page.getByTestId("card-btn-send-single").click();
+    await expect(page.getByTestId("module-card-gateway")).toContainText("UNIQUE 1");
 
     expect(pageErrors).toEqual([]);
   });
@@ -109,6 +154,13 @@ test.describe("RelayRoom 3D Backend Simulator E2E", () => {
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.goto("/", { waitUntil: "networkidle" });
+
+    // Open Command Dock via keyboard shortcut S
+    await page.keyboard.press("s");
+    await expect(page.getByTestId("floating-command-dock")).toHaveAttribute(
+      "aria-hidden",
+      "false"
+    );
 
     // 1. Enable Chaos Mode (webhook sink returns 503)
     const chaosBtn = page.getByTestId("btn-chaos-toggle");
@@ -126,10 +178,10 @@ test.describe("RelayRoom 3D Backend Simulator E2E", () => {
       await page.waitForTimeout(300);
     }
 
-    await expect(page.getByTestId("hud-dlq")).toContainText("1", { timeout: 10_000 });
+    await expect(page.getByTestId("hud-dlq")).toContainText("1 DLQ", { timeout: 10_000 });
     await expect(page.getByTestId("btn-replay-dlq")).toBeVisible();
 
-    // 4. Disable Chaos Mode, Replay DLQ item, and confirm delivery
+    // 4. Disable Chaos Mode, Replay DLQ item, and confirm HMAC delivery
     await chaosBtn.click();
     await expect(chaosBtn).toHaveAttribute("aria-checked", "false");
 
@@ -137,8 +189,8 @@ test.describe("RelayRoom 3D Backend Simulator E2E", () => {
     await expect(page.getByTestId("sim-feedback-banner")).toContainText("Requeued");
 
     await page.getByTestId("btn-worker-tick").click();
-    await expect(page.getByTestId("hud-dlq")).toContainText("0", { timeout: 10_000 });
-    await expect(page.getByTestId("hud-outbox")).toContainText("1 sent", { timeout: 10_000 });
+    await expect(page.getByTestId("hud-dlq")).toContainText("0 DLQ", { timeout: 10_000 });
+    await expect(page.getByTestId("hud-outbox")).toContainText("1 SENT", { timeout: 10_000 });
 
     expect(pageErrors).toEqual([]);
   });

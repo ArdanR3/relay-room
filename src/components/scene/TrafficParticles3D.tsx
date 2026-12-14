@@ -1,116 +1,112 @@
 "use client";
 
-import { useMemo, useRef } from "react";
+import { useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import {
-  getModuleWorldPosition,
+  MODULE_METADATA,
   PACKET_HEX,
+  type ScrollChoreographyState,
   type VisualPacket,
-} from "./sceneLayout";
+} from "./scrollChoreography";
 
 interface TrafficParticles3DProps {
   packets: VisualPacket[];
-  explodeProgress: number;
+  choreographyRef: React.MutableRefObject<ScrollChoreographyState>;
 }
 
-const MAX_PACKETS = 64;
-
-/**
- * Animates real-time API traffic packets flying between backend modules along
- * smooth elevated arcs using a single GPU InstancedMesh (1 draw call).
- * - Cobalt (#2563EB): 200/201 healthy transactions & HMAC deliveries
- * - Amber (#F59E0B): 429 rate-limit deflections & exponential backoff retries
- * - Crimson (#DC2626): Dead-Letter Queue isolation & verification failures
- */
-export function TrafficParticles3D({
-  packets,
-  explodeProgress,
-}: TrafficParticles3DProps) {
-  const meshRef = useRef<THREE.InstancedMesh>(null);
-  const dummy = useMemo(() => new THREE.Object3D(), []);
-  const colorObj = useMemo(() => new THREE.Color(), []);
-  const startVec = useMemo(() => new THREE.Vector3(), []);
-  const endVec = useMemo(() => new THREE.Vector3(), []);
-  const midVec = useMemo(() => new THREE.Vector3(), []);
-  const posVec = useMemo(() => new THREE.Vector3(), []);
+function SingleTrafficOrb({
+  packet,
+  choreographyRef,
+}: {
+  packet: VisualPacket;
+  choreographyRef: React.MutableRefObject<ScrollChoreographyState>;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+  const coreMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const haloMatRef = useRef<THREE.MeshBasicMaterial>(null);
 
   useFrame(() => {
-    const mesh = meshRef.current;
-    if (!mesh) return;
+    const group = groupRef.current;
+    if (!group) return;
 
-    const nowMs = Date.now();
-    let visibleCount = 0;
-
-    for (let i = 0; i < packets.length && visibleCount < MAX_PACKETS; i += 1) {
-      const p = packets[i]!;
-      const rawT = (nowMs - p.createdAtMs) / p.durationMs;
-      if (rawT < 0 || rawT > 1) continue;
-
-      const [sx, sy, sz] = getModuleWorldPosition(p.from, explodeProgress);
-      const [ex, ey, ez] = getModuleWorldPosition(p.to, explodeProgress);
-
-      startVec.set(sx, sy + 0.95, sz);
-      endVec.set(ex, ey + 0.95, ez);
-
-      let u = rawT;
-      if (p.bounceBack) {
-        // Rate-limited 429 deflection bounces back mid-flight toward Gateway
-        u = rawT < 0.55 ? rawT / 0.55 : 1 - (rawT - 0.55) / 0.45;
-      }
-
-      midVec.copy(startVec).lerp(endVec, 0.5);
-      midVec.y += 1.05 + (p.tone === "error" ? 0.35 : 0);
-
-      // Quadratic Bezier interpolation: (1-u)^2 * P0 + 2(1-u)u * P1 + u^2 * P2
-      const inv = 1 - u;
-      posVec
-        .set(0, 0, 0)
-        .addScaledVector(startVec, inv * inv)
-        .addScaledVector(midVec, 2 * inv * u)
-        .addScaledVector(endVec, u * u);
-
-      const scale = Math.sin(rawT * Math.PI) * 0.16 + 0.05;
-      dummy.position.copy(posVec);
-      dummy.scale.setScalar(scale);
-      dummy.rotation.set(rawT * Math.PI * 2, rawT * Math.PI * 3, 0);
-      dummy.updateMatrix();
-
-      mesh.setMatrixAt(visibleCount, dummy.matrix);
-      colorObj.set(PACKET_HEX[p.tone]);
-      mesh.setColorAt(visibleCount, colorObj);
-      visibleCount += 1;
+    const { explosion, act5 } = choreographyRef.current;
+    // Show real API traffic pulses primarily when the diorama is intact (Act 1 or Act 5 core)
+    if (explosion > 0.65 && act5 < 0.7) {
+      group.visible = false;
+      return;
     }
 
-    // Hide remaining pool instances
-    dummy.position.set(0, -100, 0);
-    dummy.scale.setScalar(0.0001);
-    dummy.updateMatrix();
-    for (let i = visibleCount; i < MAX_PACKETS; i += 1) {
-      mesh.setMatrixAt(i, dummy.matrix);
+    const elapsed = Date.now() - packet.createdAtMs;
+    const rawT = elapsed / packet.durationMs;
+
+    if (rawT < 0 || rawT > 1) {
+      group.visible = false;
+      return;
     }
 
-    mesh.count = MAX_PACKETS;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) {
-      mesh.instanceColor.needsUpdate = true;
-    }
+    group.visible = true;
+    const fromPos = MODULE_METADATA[packet.from].assembledPos;
+    const toPos = MODULE_METADATA[packet.to].assembledPos;
+
+    const t = packet.bounceBack
+      ? rawT < 0.55
+        ? rawT / 0.55
+        : 1 - (rawT - 0.55) / 0.45
+      : rawT;
+
+    const easeT = t * t * (3 - 2 * t);
+    const arcLift = Math.sin(easeT * Math.PI) * 0.95 + 0.68;
+
+    const x = fromPos[0] + (toPos[0] - fromPos[0]) * easeT;
+    const y = fromPos[1] + (toPos[1] - fromPos[1]) * easeT + arcLift;
+    const z = fromPos[2] + (toPos[2] - fromPos[2]) * easeT;
+
+    group.position.set(x, y, z);
+
+    const pulse = 0.85 + Math.sin(rawT * Math.PI) * 0.45;
+    group.scale.setScalar(pulse);
+
+    const fade = Math.sin(rawT * Math.PI);
+    if (coreMatRef.current) coreMatRef.current.opacity = Math.min(1, fade * 1.4);
+    if (haloMatRef.current) haloMatRef.current.opacity = fade * 0.34;
   });
 
+  const color = PACKET_HEX[packet.tone];
+
   return (
-    <instancedMesh
-      ref={meshRef}
-      args={[undefined, undefined, MAX_PACKETS]}
-      frustumCulled={false}
-    >
-      <octahedronGeometry args={[1, 0]} />
-      <meshStandardMaterial
-        toneMapped={false}
-        roughness={0.18}
-        metalness={0.2}
-        emissive="#ffffff"
-        emissiveIntensity={0.45}
-      />
-    </instancedMesh>
+    <group ref={groupRef} visible={false}>
+      <mesh>
+        <sphereGeometry args={[0.11, 14, 14]} />
+        <meshBasicMaterial ref={coreMatRef} color={color} transparent opacity={0.95} />
+      </mesh>
+      <mesh>
+        <sphereGeometry args={[0.24, 12, 12]} />
+        <meshBasicMaterial
+          ref={haloMatRef}
+          color={color}
+          transparent
+          opacity={0.28}
+          depthWrite={false}
+        />
+      </mesh>
+    </group>
+  );
+}
+
+export function TrafficParticles3D({
+  packets,
+  choreographyRef,
+}: TrafficParticles3DProps) {
+  return (
+    <group>
+      {packets.map((packet) => (
+        <SingleTrafficOrb
+          key={packet.id}
+          packet={packet}
+          choreographyRef={choreographyRef}
+        />
+      ))}
+    </group>
   );
 }
