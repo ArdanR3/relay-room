@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js build outputs
+.next/
+out/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Testing & logs
+coverage/
+playwright-report/
+test-results/
+*.log
+*.tmp
+
+# OS files
+.DS_Store
+Thumbs.db
